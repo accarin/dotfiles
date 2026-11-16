@@ -253,6 +253,13 @@ identity_file = "~/.key/ssh.agt-1.nxs.internal.key"
 port          = 62022
 
 [[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "gateway.agt-1.nxs.internal"
+hostname      = "agt-1.nxs.internal"
+user          = "agent"
+identity_file = "~/.key/ssh.deep-thought.agt-1.nxs.internal.key"
+port          = 62022
+
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
 host          = "sgw-1.nxs.internal"
 user          = "admin"
 identity_file = "~/.key/ssh.sgw-1.nxs.internal.key"
@@ -260,6 +267,13 @@ port          = 62022
 
 [machines.hitchhiker.ssh_agent]
 enabled = true
+
+[[machines.hitchhiker.ssh_hosts.accarin.entries]]
+host          = "gateway.agt-1.nxs.internal"
+hostname      = "agt-1.nxs.internal"
+user          = "agent"
+identity_file = "~/.key/ssh.hitchhiker.agt-1.nxs.internal.key"
+port          = 62022
 
 [machines.pc46379.ssh_agent]
 enabled = true
