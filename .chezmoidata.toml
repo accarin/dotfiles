@@ -240,6 +240,24 @@ user          = "admin"
 identity_file = "~/.key/ssh.arr-1.nxs.internal.key"
 port          = 62022
 
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "mon-1.nxs.internal"
+user          = "admin"
+identity_file = "~/.key/ssh.mon-1.nxs.internal.key"
+port          = 62022
+
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "agt-1.nxs.internal"
+user          = "admin"
+identity_file = "~/.key/ssh.agt-1.nxs.internal.key"
+port          = 62022
+
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "sgw-1.nxs.internal"
+user          = "admin"
+identity_file = "~/.key/ssh.sgw-1.nxs.internal.key"
+port          = 62022
+
 [machines.hitchhiker.ssh_agent]
 enabled = true
 
