@@ -440,6 +440,10 @@ enabled    = false
 # embedded in run_onchange_update-caelestia.sh.tmpl's content hash.
 pinned_rev = "1"
 aur_helper = "paru"
+# PiP size steps (% of monitor height, ascending) that SUPER+ALT+p cycles
+# through (SUPER+ALT+SHIFT+p backwards) -- see hypr-user.lua.tmpl.
+# Per-machine override: [machines.<host>.caelestia] pip_steps = [...]
+pip_steps  = [25, 35, 50]
 
 # Colour scheme, applied by run_onchange_after_setup-caelestia-scheme.sh.tmpl
 # (`caelestia scheme set`); re-applied whenever a value here changes.

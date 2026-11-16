@@ -44,6 +44,11 @@ return {
     kbSession      = { "CTRL + ALT + Delete", "SUPER + SHIFT + Q" }, -- niri Mod+Shift+Q = session menu (niri's own Ctrl+Alt+Delete instead hard-quits niri -- kept caelestia's safer session-menu behaviour on that key too, see hypr-user.lua note)
     kbLauncher     = { "SUPER + SUPER_L", "SUPER + Space" },        -- niri Mod+Space = launcher
 
+    -- --- Backslash binds are unreachable on the "at" layout: "\" needs
+    -- AltGr (adds MOD5), so the combo never matches. ---
+    kbWindowPip = "", -- was SUPER + ALT + Backslash; disabled here, replaced by the size-cycling PiP bind (SUPER + ALT + p) in hypr-user.lua. SUPER + p = plain pin toggle
+    kbNormalizeWindow = { "CTRL + SUPER + ALT + Backslash", "CTRL + SUPER + ALT + c" }, -- alternate, mirrors kbCenterWindow's SUPER + c (above)
+
     -- CTRL+SUPER+Left/Right freed (dropped from this list, mouse wheel +
     -- Page Up/Down still work) so niri's Mod+Ctrl+Left/Right (move
     -- column) can use them -- see hypr-user.lua.

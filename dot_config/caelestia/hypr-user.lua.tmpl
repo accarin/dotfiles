@@ -87,6 +87,66 @@ end)
 -- not the literal "^" character -- bind key names are keysym names.
 hl.bind("SUPER + asciicircum", hl.dsp.exec_cmd([[hyprctl eval 'hl.monitor({output="desc:LG Electronics LG ULTRAWIDE 602NTQDGH692", mode="preferred", position="auto", scale=1, bitdepth=8, cm="srgb"})' && sleep 0.5 && hyprctl eval 'hl.monitor({output="desc:LG Electronics LG ULTRAWIDE 602NTQDGH692", mode="preferred", position="auto", scale=1, bitdepth=10, cm="auto"})']]))
 
+-- PiP with size cycling -- replaces caelestia's fixed 1/4-height PiP bind
+-- (kbWindowPip = "" in hypr-vars.lua disables it). Each press floats + pins
+-- the active window, keeps its aspect ratio, docks it bottom-right (same 3%
+-- margin as caelestia) and steps to the next size; SHIFT steps backwards.
+-- The current step is derived from the window height (no stored state), so
+-- it survives reloads and manual resizes. A window that isn't floating +
+-- pinned yet always starts at the smallest step. SUPER + p unpins.
+-- Steps: .caelestia.pip_steps in .chezmoidata.toml (per-machine override).
+{{- $pipSteps := .caelestia.pip_steps }}
+{{- if hasKey .machines .chezmoi.hostname }}
+{{-   $c := index (index .machines .chezmoi.hostname) "caelestia" | default dict }}
+{{-   if hasKey $c "pip_steps" }}{{ $pipSteps = $c.pip_steps }}{{ end }}
+{{- end }}
+local pip_steps = { {{ $pipSteps | join ", " }} } -- % of monitor height
+table.sort(pip_steps)
+
+local function pip_cycle(dir)
+    return function()
+        local win = hl.get_active_window()
+        local mon = hl.get_active_monitor()
+        if not (win and win.size and win.size.y > 0 and mon and mon.width and mon.height) then return end
+
+        local mw, mh = mon.width / mon.scale, mon.height / mon.scale
+        local h, n   = win.size.y, #pip_steps
+        local target = function(i) return mh * pip_steps[i] / 100 end
+
+        local idx = 1
+        if win.floating and win.pinned then
+            local cur
+            for i = 1, n do
+                if math.abs(h - target(i)) <= mh * 0.02 then cur = i end
+            end
+            if cur then
+                idx = (cur - 1 + dir) % n + 1
+            elseif dir > 0 then
+                idx = 1
+                for i = n, 1, -1 do if target(i) > h then idx = i end end
+            else
+                idx = n
+                for i = 1, n do if target(i) < h then idx = i end end
+            end
+        end
+
+        local new_h  = math.floor(math.max(150, target(idx)) + 0.5)
+        local new_w  = math.floor(math.max(200, win.size.x * new_h / h) + 0.5)
+        local offset = math.min(mw, mh) * 0.03
+
+        if not win.floating then hl.dispatch(hl.dsp.window.float({ action = "on", window = win })) end
+        hl.dispatch(hl.dsp.window.resize({ x = new_w, y = new_h, window = win }))
+        hl.dispatch(hl.dsp.window.move({
+            x = math.floor(mon.x + mw - new_w - offset),
+            y = math.floor(mon.y + mh - new_h - offset),
+            relative = false, window = win,
+        }))
+        if not win.pinned then hl.dispatch(hl.dsp.window.pin({ action = "on", window = "address:" .. win.address })) end
+    end
+end
+hl.bind("SUPER + ALT + p", pip_cycle(1))
+hl.bind("SUPER + ALT + SHIFT + p", pip_cycle(-1))
+
 -- ============================================================================
 -- Reproduce niri's keybinds (dot_config/niri/cfg/keybinds.kdl.tmpl) on
 -- Hyprland -- niri is the leading/authoritative config here. Bindings that
