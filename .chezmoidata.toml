@@ -265,6 +265,11 @@ user          = "admin"
 identity_file = "~/.key/ssh.sgw-1.nxs.internal.key"
 port          = 62022
 
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "oebb.ghe.com"
+user          = "git"
+identity_file = "~/.key/ssh.oebb.ghe.key"
+
 [machines.hitchhiker.ssh_agent]
 enabled = true
 
