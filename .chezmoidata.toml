@@ -205,6 +205,12 @@ identity_file = "~/.key/ssh.pve-2.nxs.internal.key"
 port          = 62022
 
 [[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "pve-3.nxs.internal"
+user          = "admin"
+identity_file = "~/.key/ssh.pve-3.nxs.internal.key"
+port          = 62022
+
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
 host          = "waf-1.nxs.internal"
 user          = "admin"
 identity_file = "~/.key/ssh.waf-1.nxs.internal.key"
