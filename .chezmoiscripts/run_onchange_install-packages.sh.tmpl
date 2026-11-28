@@ -107,7 +107,9 @@ PACMAN_PKGS=(
 AUR_PKGS=(
     # AUR packages common to all desktops
     caelestia-cli
-    hyprmod
+    # Monitor layout GUI (Hyprland/niri); writes ~/.config/hypr/monitors.lua,
+    # which hypr-user.lua loads. Replaces hyprmod (orphaned on the AUR).
+    monique
     # Mainline Quickshell, needed by caelestia-shell -- replaces the archived
     # noctalia-qs fork's package slot (Conflicts: quickshell, quickshell-git)
     # now that niri runs the native v5 noctalia (no Quickshell dependency).

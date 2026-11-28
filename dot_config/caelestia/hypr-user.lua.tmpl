@@ -215,3 +215,16 @@ hl.bind("CTRL + SHIFT + 2", hl.dsp.exec_cmd("caelestia screenshot"))
 --   caelestia's existing (safer, confirmable) session-menu behaviour
 --   instead of wiring a direct hard-exit -- niri's own separate session
 --   menu key (Mod+Shift+Q) is reproduced via kbSession in hypr-vars.lua.
+
+-- monique's saved monitor layout (~/.config/hypr/monitors.lua, written by
+-- the GUI on Apply/Save). Loaded only if it exists, so machines where
+-- monique was never used don't get a config error. Kept last so its rules
+-- override the hl.monitor() rules above for the same output.
+do
+    local monitors = os.getenv("HOME") .. "/.config/hypr/monitors.lua"
+    local f = io.open(monitors)
+    if f then
+        f:close()
+        dofile(monitors)
+    end
+end
