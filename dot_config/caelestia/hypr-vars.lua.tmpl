@@ -46,7 +46,8 @@ return {
 
     -- --- Backslash binds are unreachable on the "at" layout: "\" needs
     -- AltGr (adds MOD5), so the combo never matches. ---
-    kbWindowPip = "", -- was SUPER + ALT + Backslash; disabled here, replaced by the size-cycling PiP bind (SUPER + ALT + p) in hypr-user.lua. SUPER + p = plain pin toggle
+    kbWindowPip = "", -- was SUPER + ALT + Backslash; disabled here, replaced by the size-cycling PiP bind (SUPER + ALT + p) in hypr-user.lua. SUPER + CTRL + p = plain pin toggle
+    kbPinWindow = "SUPER + CTRL + p", -- was SUPER + P; freed for the vaultlet-desktop toggle (hypr-user.lua), kept next to the PiP/DPMS binds on p
     kbNormalizeWindow = { "CTRL + SUPER + ALT + Backslash", "CTRL + SUPER + ALT + c" }, -- alternate, mirrors kbCenterWindow's SUPER + c (above)
 
     -- CTRL+SUPER+Left/Right freed (dropped from this list, mouse wheel +

@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+# retire-vaultlet-dotnet — one-shot removal of the old vaultlet with the .NET
+# agent (releases up to 26.10.3, github.com/accarin/vaultlet-legacy), installed
+# by `vlt apply` (e.g. from the former chezmoi script setup-00-vaultlet).
+# Managed by chezmoi.
+#
+# Removes, where present (the legacy `vlt apply vaultlet --delete --purge`
+# set, plus what it leaves behind):
+#   - the agent service: vaultlet-agent.service (native, payload in
+#     /opt/vaultlet/releases + current) or vaultlet-docker.service (docker
+#     compose project "vaultlet"), the vaultlet-agent container and the
+#     ghcr.io/accarin/vaultlet images
+#   - the service account vaultletsvc (uid 10001; podman quadlet, rootless
+#     storage, linger, home /var/lib/vaultletsvc, /etc/subuid + /etc/subgid
+#     ranges) and its group
+#   - /etc/vaultlet (incl. deploy/ compose dir), /var/lib/vaultlet,
+#     /var/lib/vaultlet-lifecycle, /run/vaultlet, /opt/vaultlet,
+#     /etc/tmpfiles.d/vaultlet.conf
+#   - the legacy CLI: ~/.local/bin/vaultlet (Rust, crate vaultlet-cli) and its
+#     managed ~/.local/bin/vlt -> vaultlet symlink; .NET builds anywhere in
+#     /usr/local/bin or ~/.local/bin
+#   - the legacy client config: ~/.config/vaultlet/{vaultlet.yml,pki,identity-passphrase}
+#   - the legacy CLI's cached keys in your kernel keyrings
+#     (vaultlet:identity:* / vaultlet:recipient:*; the new CLI uses vaultlet:client:*)
+#
+# The new vaultlet (26.12+, installed by vltm) is left alone: it reuses the
+# unit name vaultlet-agent.service and the account vaultletsvc, so both are
+# only removed when they are provably not the new agent's. Its files
+# (/usr/local/bin, /run/vaultlet-agent, ~/.config/vaultlet/client,
+# ~/.local/state/vaultlet) are never touched.
+#
+# Before deleting anything it writes a root-only backup tarball (old vault
+# database, unseal passphrase, client identity, .NET binaries) to
+# /var/backups/retire-vaultlet-dotnet/, so the old store can still be
+# opened if a secret turns out to be missing. It holds the unseal passphrase
+# next to the database: delete it once you no longer need it.
+#
+# Idempotent: re-running only does what is still left. --dry-run shows the
+# plan. Run as your normal user; sudo is used for the system parts (also in
+# --dry-run, because /etc/vaultlet and /var/lib/vaultlet are root-only).
+
+set -Eeuo pipefail
+shopt -s inherit_errexit nullglob
+
+PROG=${0##*/}
+DRY_RUN=false
+VERBOSE=false
+ASSUME_YES=false
+BACKUP=true
+STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}
+CONFIG_DIR=${XDG_CONFIG_HOME:-$HOME/.config}
+LOG_FILE=$STATE_DIR/$PROG.log
+BACKUP_DIR=/var/backups/$PROG
+
+SVC_USER=vaultletsvc
+SVC_HOME=/var/lib/vaultletsvc
+NATIVE_UNIT=vaultlet-agent.service
+DOCKER_UNIT=vaultlet-docker.service
+OLD_DIRS=(/etc/vaultlet /var/lib/vaultlet /var/lib/vaultlet-lifecycle /run/vaultlet /opt/vaultlet)
+OLD_FILES=(/etc/tmpfiles.d/vaultlet.conf)
+OLD_CLIENT=("$CONFIG_DIR/vaultlet/vaultlet.yml" "$CONFIG_DIR/vaultlet/pki" "$CONFIG_DIR/vaultlet/identity-passphrase")
+BIN_CANDIDATES=(/usr/local/bin/vlt /usr/local/bin/vaultlet* "$HOME"/.local/bin/vlt "$HOME"/.local/bin/vlt.* "$HOME"/.local/bin/vaultlet*)
+
+# ---------- logging ----------
+if [[ -t 2 ]]; then
+    C_RST=$'\e[0m' C_STEP=$'\e[1;34m' C_OK=$'\e[32m' C_PLAN=$'\e[36m'
+    C_CHG=$'\e[1;33m' C_WARN=$'\e[33m' C_ERR=$'\e[1;31m' C_DBG=$'\e[2m'
+else
+    C_RST='' C_STEP='' C_OK='' C_PLAN='' C_CHG='' C_WARN='' C_ERR='' C_DBG=''
+fi
+_log() {
+    local color=$1 level=$2; shift 2
+    printf '%s%-6s%s %s\n' "$color" "$level" "$C_RST" "$*" >&2
+    if ! $DRY_RUN && [[ -n ${LOG_READY:-} ]]; then
+        printf '%s %-6s %s\n' "$(date '+%F %T')" "$level" "$*" >>"$LOG_FILE"
+    fi
+}
+log_step()  { _log "$C_STEP" STEP "$@"; }
+log_ok()    { _log "$C_OK" OK "$@"; }
+log_plan()  { _log "$C_PLAN" PLAN "$@"; }
+log_chg()   { _log "$C_CHG" CHANGE "$@"; }
+log_warn()  { _log "$C_WARN" WARN "$@"; }
+log_err()   { _log "$C_ERR" ERROR "$@"; }
+log_debug() { if $VERBOSE; then _log "$C_DBG" DEBUG "$@"; fi; }
+die()       { log_err "$@"; exit 1; }
+
+on_err() {
+    local rc=$? line=$1 cmd=$2
+    [[ $BASHPID != "$$" ]] && exit "$rc"
+    log_err "line $line: '$cmd' failed (exit $rc). Fix the cause and re-run; the script is idempotent."
+    exit "$rc"
+}
+trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
+trap 'log_warn "interrupted"; exit 130' INT TERM
+
+usage() {
+    cat <<EOF
+Usage: $PROG [--dry-run] [--yes] [--no-backup] [-v|--verbose] [-h|--help]
+
+Remove the old .NET vaultlet (agent service, service account, data, binaries,
+client config) from this machine. A vaultlet 26.12+ installed by vltm is
+detected and left alone. Run as your normal user; sudo is used for the
+system parts, also in --dry-run.
+
+  --dry-run      show what would be removed, change nothing
+  --yes          don't ask for confirmation before deleting
+  --no-backup    skip the backup tarball in $BACKUP_DIR/
+  -v, --verbose  show debug output
+  -h, --help     this help
+EOF
+}
+
+while (($#)); do
+    case $1 in
+        --dry-run) DRY_RUN=true ;;
+        --yes) ASSUME_YES=true ;;
+        --no-backup) BACKUP=false ;;
+        -v|--verbose) VERBOSE=true ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+
+# ---------- preflight ----------
+[[ $EUID -ne 0 ]] || die "run as your normal user, not root (the old client config is per user; sudo is used for the rest)"
+for cmd in sudo systemctl getent grep tar; do
+    command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
+done
+if ! $DRY_RUN; then
+    mkdir -p "$STATE_DIR"
+    : >>"$LOG_FILE"; chmod 600 "$LOG_FILE"
+    LOG_READY=1
+fi
+$DRY_RUN && log_step "dry run: nothing will be changed"
+log_step "sudo is needed to inspect root-only paths"
+sudo -v || die "sudo authentication failed"
+
+# Root-side probes (paths such as /etc/vaultlet are 0750/0700).
+r_exists() { sudo test -e "$1" -o -L "$1"; }
+r_dir()    { sudo test -d "$1"; }
+
+# A .NET apphost, single-file bundle or NativeAOT binary carries these
+# strings; the new (Rust) vaultlet binaries carry none of them.
+is_dotnet() {
+    sudo grep -a -q -E 'System\.Private\.CoreLib|S_P_CoreLib|\.NETCoreApp|DOTNET_ROOT' "$1"
+}
+# The legacy CLI is Rust too, but built from the crate vaultlet-cli; the new
+# one (crate vlt) doesn't carry that name.
+is_legacy_bin() {
+    is_dotnet "$1" || sudo grep -a -q -E 'vaultlet[-_]cli' "$1"
+}
+
+# Prints "<id> <description>" for each legacy CLI key cache entry in keyring $1.
+scan_ring() {
+    local ring=$1 ids id d
+    ids=$(keyctl rlist "$ring" 2>/dev/null) || return 0
+    for id in $ids; do
+        d=$(keyctl rdescribe "$id" 2>/dev/null) || continue
+        [[ $d == user\;* ]] || continue
+        d=${d#*;*;*;*;}
+        if [[ $d =~ ^vaultlet:(identity|recipient): ]]; then printf '%s %s\n' "$id" "$d"; fi
+    done
+}
+export -f scan_ring
+# The persistent keyring is only possessed (readable) through a session
+# keyring; a throwaway one ('keyctl session -') leaves your session untouched.
+scan_keys() {
+    scan_ring @s
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    keyctl session - bash -c 'scan_ring "$(keyctl get_persistent @s)"' 2>/dev/null || true
+}
+
+# ---------- detection ----------
+log_step "detecting the old .NET vaultlet"
+
+# The new agent (vltm) also runs as vaultlet-agent.service under vaultletsvc.
+NEW_AGENT=()
+NATIVE_UNIT_FILE=/etc/systemd/system/$NATIVE_UNIT
+if r_exists "$NATIVE_UNIT_FILE" && sudo grep -q '^RuntimeDirectory=vaultlet-agent$' "$NATIVE_UNIT_FILE"; then
+    NEW_AGENT+=("$NATIVE_UNIT_FILE runs the new agent (RuntimeDirectory=vaultlet-agent)")
+fi
+for p in "$SVC_HOME/.config/vaultlet/agent" "$SVC_HOME/.local/share/vaultlet/agent" "$SVC_HOME/.local/state/vaultlet/agent"; do
+    if r_dir "$p"; then NEW_AGENT+=("new agent state: $p"); fi
+done
+if [[ -e /usr/local/bin/vaultlet-agent ]] && ! is_dotnet /usr/local/bin/vaultlet-agent; then
+    NEW_AGENT+=("new agent binary: /usr/local/bin/vaultlet-agent")
+fi
+if ((${#NEW_AGENT[@]})); then
+    log_ok "a vaultlet 26.12+ agent is installed here; its unit, account and home stay:"
+    for r in "${NEW_AGENT[@]}"; do log_ok "  - $r"; done
+fi
+
+# Each entry: "<kind>|<target>". Kinds drive the apply phase below.
+ACTIONS=()
+BACKUP_PATHS=()
+add() { ACTIONS+=("$1|$2"); }
+
+# Units.
+OLD_UNITS=()
+if r_exists "$NATIVE_UNIT_FILE" && ((${#NEW_AGENT[@]} == 0)); then
+    OLD_UNITS+=("$NATIVE_UNIT")
+fi
+if r_exists "/etc/systemd/system/$DOCKER_UNIT" || systemctl cat "$DOCKER_UNIT" >/dev/null 2>&1; then
+    OLD_UNITS+=("$DOCKER_UNIT")
+fi
+for u in "${OLD_UNITS[@]}"; do add unit "$u"; done
+
+# Containers and images (docker variant, or a rootful podman leftover).
+for engine in docker podman; do
+    command -v "$engine" >/dev/null 2>&1 || continue
+    if ! names=$(sudo "$engine" ps -a --filter name=vaultlet --format '{{.Names}}' 2>/dev/null); then
+        log_warn "$engine is installed but not reachable; skipping its containers"
+        continue
+    fi
+    for n in $names; do add "container-$engine" "$n"; done
+    imgs=$(sudo "$engine" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+    for i in $imgs; do
+        case $i in *vaultlet*) add "image-$engine" "$i" ;; esac
+    done
+    vols=$(sudo "$engine" volume ls --format '{{.Name}}' 2>/dev/null || true)
+    for v in $vols; do
+        case $v in *vaultlet*) log_warn "$engine volume '$v' may hold old vault data; not removed (backup and remove it by hand: sudo $engine volume rm $v)" ;; esac
+    done
+done
+
+# Service account.
+if getent passwd "$SVC_USER" >/dev/null; then
+    if ((${#NEW_AGENT[@]} == 0)); then
+        add account "$SVC_USER"
+        if r_dir "$SVC_HOME"; then BACKUP_PATHS+=("$SVC_HOME"); fi
+    elif r_exists "$SVC_HOME/.config/containers/systemd/vaultlet.container"; then
+        add file "$SVC_HOME/.config/containers/systemd/vaultlet.container"
+        log_warn "legacy podman agent under the new agent's account: stop it and prune $SVC_USER's rootless podman storage by hand"
+    fi
+elif r_dir "$SVC_HOME" && ((${#NEW_AGENT[@]} == 0)); then
+    add dir "$SVC_HOME"
+    BACKUP_PATHS+=("$SVC_HOME")
+fi
+if getent group "$SVC_USER" >/dev/null && ((${#NEW_AGENT[@]} == 0)); then
+    add group "$SVC_USER"
+fi
+# Subordinate ID ranges (podman variant); userdel normally drops them itself.
+if ((${#NEW_AGENT[@]} == 0)); then
+    for f in /etc/subuid /etc/subgid; do
+        if [[ -r $f ]] && grep -q "^$SVC_USER:" "$f"; then add subid "$f"; fi
+    done
+fi
+
+# Directories and files of the old layout.
+for d in "${OLD_DIRS[@]}"; do
+    r_exists "$d" || continue
+    if [[ $d == /opt/vaultlet ]] && r_exists /opt/vaultlet/bin/vltm; then
+        log_warn "/opt/vaultlet holds vltm (installed with --prefix /opt/vaultlet); left alone"
+        continue
+    fi
+    add dir "$d"
+    [[ $d == /run/vaultlet ]] || BACKUP_PATHS+=("$d")
+done
+for f in "${OLD_FILES[@]}"; do
+    if r_exists "$f"; then add file "$f"; BACKUP_PATHS+=("$f"); fi
+done
+
+# Legacy binaries, the managed vlt -> vaultlet symlink, links into the old payload.
+for b in "${BIN_CANDIDATES[@]}"; do
+    if [[ -L $b ]]; then
+        target=$(readlink "$b")
+        if [[ $target == vaultlet || $target == */opt/vaultlet/* ]]; then
+            add file "$b"; continue
+        fi
+    fi
+    [[ -f $b ]] || continue
+    if is_legacy_bin "$b"; then
+        add file "$b"
+        [[ -L $b ]] || BACKUP_PATHS+=("$b")
+    else
+        log_debug "$b is not a legacy vaultlet binary; kept"
+    fi
+done
+
+# Old client config (the new client lives in ~/.config/vaultlet/client).
+for c in "${OLD_CLIENT[@]}"; do
+    if [[ -e $c || -L $c ]]; then add user "$c"; BACKUP_PATHS+=("$c"); fi
+done
+for e in "$CONFIG_DIR"/vaultlet/* "$CONFIG_DIR"/vaultlet/.[!.]*; do
+    case ${e##*/} in
+        client|vaultlet.yml|pki|identity-passphrase) ;;
+        *) log_warn "unknown entry $e left alone (check by hand)" ;;
+    esac
+done
+
+# Legacy CLI key cache entries (kernel keyrings, never on disk).
+if command -v keyctl >/dev/null 2>&1; then
+    while read -r id desc; do
+        [[ -n ${id:-} ]] && add key "$id $desc"
+    done < <(scan_keys)
+else
+    log_warn "keyctl (keyutils) not installed: can't check for cached legacy client keys; they expire on their own or at reboot"
+fi
+
+# ---------- plan ----------
+if ((${#ACTIONS[@]} == 0)); then
+    log_ok "already in desired state: no trace of the old .NET vaultlet"
+    exit 0
+fi
+
+log_step "the old .NET vaultlet is installed; planned changes:"
+describe() {
+    local kind=${1%%|*} target=${1#*|}
+    case $kind in
+        unit)             echo "stop + disable $target, remove its unit file" ;;
+        container-*)      echo "remove ${kind#container-} container $target" ;;
+        image-*)          echo "remove ${kind#image-} image $target" ;;
+        account)          echo "remove account $target (linger, processes, home $SVC_HOME)" ;;
+        group)            echo "remove group $target" ;;
+        dir)              echo "rm -r $target" ;;
+        file)             echo "rm $target" ;;
+        user)             echo "rm -r $target (old client config)" ;;
+        subid)            echo "drop $SVC_USER's range from $target" ;;
+        key)              echo "invalidate cached legacy client key ${target#* } (keyring)" ;;
+    esac
+}
+if $BACKUP && ((${#BACKUP_PATHS[@]})); then
+    msg="back up ${#BACKUP_PATHS[@]} path(s) to $BACKUP_DIR/ (root-only)"
+    if $DRY_RUN; then log_plan "would: $msg"; else log_plan "$msg"; fi
+    for p in "${BACKUP_PATHS[@]}"; do log_debug "  backup: $p"; done
+fi
+for a in "${ACTIONS[@]}"; do
+    if $DRY_RUN; then log_plan "would: $(describe "$a")"; else log_plan "$(describe "$a")"; fi
+done
+
+if $DRY_RUN; then
+    log_step "${#ACTIONS[@]} change(s) would be made; run '$PROG' without --dry-run to apply"
+    exit 0
+fi
+
+log_warn "this destroys the old vault and its keys. Export any secret you still need first."
+if ! $ASSUME_YES; then
+    [[ -t 0 ]] || die "no terminal to confirm on; re-run with --yes"
+    read -r -p "Type 'yes' to remove the old vaultlet: " answer
+    [[ $answer == "yes" ]] || die "aborted; nothing changed"
+fi
+
+# ---------- apply ----------
+# 1. Stop everything that may still write to the data.
+for a in "${ACTIONS[@]}"; do
+    [[ ${a%%|*} == unit ]] || continue
+    u=${a#*|}
+    log_chg "stopping $u"
+    sudo systemctl disable --now "$u" >/dev/null 2>&1 || log_warn "could not stop/disable $u (already gone?)"
+done
+for a in "${ACTIONS[@]}"; do
+    case ${a%%|*} in
+        container-docker|container-podman)
+            engine=${a%%|*}; engine=${engine#container-}
+            log_chg "removing $engine container ${a#*|}"
+            sudo "$engine" rm -f "${a#*|}" >/dev/null ;;
+    esac
+done
+if getent passwd "$SVC_USER" >/dev/null && ((${#NEW_AGENT[@]} == 0)); then
+    log_chg "stopping $SVC_USER's processes"
+    sudo loginctl disable-linger "$SVC_USER" >/dev/null 2>&1 || true
+    sudo loginctl terminate-user "$SVC_USER" >/dev/null 2>&1 || true
+    sleep 1
+    sudo pkill -KILL -u "$SVC_USER" >/dev/null 2>&1 || true
+fi
+
+# 2. Backup (after the stop, so the database is consistent).
+if $BACKUP && ((${#BACKUP_PATHS[@]})); then
+    stamp=$(date +%Y%m%d-%H%M%S)
+    archive=$BACKUP_DIR/vaultlet-dotnet-$(uname -n)-$stamp.tar.gz
+    rel=()
+    for p in "${BACKUP_PATHS[@]}"; do rel+=("${p#/}"); done
+    log_chg "backing up to $archive"
+    sudo install -d -m 0700 "$BACKUP_DIR"
+    # shellcheck disable=SC2016  # expanded by the inner sh
+    sudo sh -c 'umask 077; a=$1; shift; tar -C / --warning=no-file-ignored -czf "$a" -- "$@"' sh "$archive" "${rel[@]}" \
+        || die "backup failed; nothing deleted. Use --no-backup to skip it."
+    sudo tar -tzf "$archive" >/dev/null || die "backup $archive is unreadable; nothing deleted"
+    log_ok "backup written ($(sudo du -h "$archive" | cut -f1))"
+fi
+
+# 3. Remove.
+daemon_reload=false
+for a in "${ACTIONS[@]}"; do
+    kind=${a%%|*} target=${a#*|}
+    case $kind in
+        unit)
+            log_chg "removing unit $target"
+            sudo rm -rf "/etc/systemd/system/$target" "/etc/systemd/system/$target.d"
+            sudo rm -f "/etc/systemd/system/multi-user.target.wants/$target"
+            daemon_reload=true ;;
+        image-docker|image-podman)
+            log_chg "removing ${kind#image-} image $target"
+            sudo "${kind#image-}" rmi -f "$target" >/dev/null || log_warn "could not remove image $target" ;;
+        account)
+            log_chg "removing account $target"
+            # Its group stays while you are a member; the group step removes it.
+            out=$(sudo userdel "$target" 2>&1) || die "userdel $target failed: $out"
+            [[ -z $out ]] || log_debug "userdel: $out"
+            sudo rm -rf "$SVC_HOME" ;;
+        group)
+            if getent group "$target" >/dev/null; then
+                log_chg "removing group $target"
+                sudo groupdel "$target"
+            fi ;;
+        dir)
+            log_chg "rm -r $target"
+            sudo rm -rf -- "$target" ;;
+        file)
+            log_chg "rm $target"
+            sudo rm -f -- "$target" ;;
+        user)
+            log_chg "rm -r $target"
+            rm -rf -- "$target" ;;
+        subid)
+            if sudo grep -q "^$SVC_USER:" "$target"; then
+                log_chg "dropping $SVC_USER's range from $target"
+                sudo sed -i "/^$SVC_USER:/d" "$target"
+            fi ;;
+        key)
+            log_chg "invalidating cached key ${target#* }"
+            # shellcheck disable=SC2016  # expanded by the inner bash
+            keyctl session - bash -c 'keyctl get_persistent @s >/dev/null; keyctl invalidate "$1"' sh "${target%% *}" >/dev/null 2>&1 \
+                || log_warn "could not invalidate key ${target%% *} (already expired?)" ;;
+    esac
+done
+if $daemon_reload; then
+    sudo systemctl daemon-reload
+    for u in "${OLD_UNITS[@]}"; do sudo systemctl reset-failed "$u" >/dev/null 2>&1 || true; done
+fi
+rmdir "$CONFIG_DIR/vaultlet" 2>/dev/null || true
+
+# ---------- verify + summary ----------
+left=()
+for d in "${OLD_DIRS[@]}" "${OLD_FILES[@]}"; do
+    if [[ $d == /opt/vaultlet ]] && r_exists /opt/vaultlet/bin/vltm; then continue; fi
+    if r_exists "$d"; then left+=("$d"); fi
+done
+if ((${#NEW_AGENT[@]} == 0)) && getent passwd "$SVC_USER" >/dev/null; then left+=("account $SVC_USER"); fi
+((${#left[@]} == 0)) || die "still present after removal: ${left[*]}"
+
+log_ok "${#ACTIONS[@]} change(s) applied (log: $LOG_FILE)"
+if $BACKUP && [[ -n ${archive:-} ]]; then
+    log_step "backup: $archive (holds the unseal passphrase next to the database). Once you are sure no secret is missing: sudo rm $archive"
+fi
+log_step "next: log out and back in, or reboot (drops the stale vaultletsvc group and the cached client key); install the new vaultlet with vltm if you want it here"

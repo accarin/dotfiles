@@ -1,35 +1,3 @@
-# =============================================================================
-# vaultlet (local secret manager, `vlt` CLI) — opt-in per machine.
-# =============================================================================
-
-# Global default — vaultlet is not managed unless enabled per machine.
-# When enabled, run_onchange_before_setup-00-vaultlet.sh.tmpl installs vaultlet
-# following vaultlet's QUICKSTART.md ONLY if no trace of an installation exists
-# (state file, config/data dirs, systemd units, service account, client config).
-# An existing or half-installed vaultlet is never modified, purged or reinstalled.
-# Other chezmoi scripts (e.g. DoT) read their secrets from it via `vlt`.
-[vaultlet]
-enabled           = false
-# native | docker | podman. Cannot be changed on an existing installation
-# without a manual `vlt apply vaultlet --delete --purge`.
-installation_type = "native"
-# latest-stable | latest-prerelease | an exact version such as "26.9.1"
-version           = "latest-prerelease"
-# Identity name of the client enrolled for this user.
-client_name       = "admin-client"
-
-# Per-machine overrides, keyed by hostname (any of the keys above).
-[machines.deep-thought.vaultlet]
-enabled           = true
-
-# Per-machine overrides, keyed by hostname (any of the keys above).
-[machines.hitchhiker.vaultlet]
-enabled           = true
-
-# Per-machine overrides, keyed by hostname (any of the keys above).
-[machines.silverhand.vaultlet]
-enabled           = true
-
 # Global default — u2f disabled unless explicitly enabled per machine
 [u2f]
 enabled = false
@@ -276,6 +244,11 @@ host          = "oebb.ghe.com"
 user          = "git"
 identity_file = "~/.key/ssh.oebb.ghe.key"
 
+[[machines.deep-thought.ssh_hosts.accarin.entries]]
+host          = "ssh.dev.azure.com"
+user          = "git"
+identity_file = "~/.key/ssh.oebb.ado.key"
+
 [machines.hitchhiker.ssh_agent]
 enabled = true
 
@@ -303,65 +276,6 @@ identity_file = "~/.key/ssh.oebb.ghe.u2f-t2-mini2.key"
 # identity_file = "~/.key/ssh.github.admin.key"
 
 # =============================================================================
-# DNS-over-TLS (DoT) via systemd-resolved, using a per-machine AdGuard clientId
-# =============================================================================
-
-# Global default — DoT disabled unless explicitly enabled per machine
-[dot]
-enabled = false
-# The DoT resolver's IP address. Pushed to systemd-resolved as
-# {dns_server_ip}#{clientId}.{dns_suffix} (SNI-based clientId routing).
-# Global only -- NOT overridable per machine.
-dns_server_ip = "91.98.82.105"
-# {clientId}.<dns_suffix> is the DNS server name pushed to systemd-resolved
-dns_suffix    = "dns.tautschnig.org"
-# Where to register/whitelist a new clientId before enabling DoT on a machine
-dashboard_url = "https://dns.nxs.tautschnig.org"
-# Fallback resolvers written into /etc/docker/daemon.json's "dns" list on
-# any DoT-enabled machine that has Docker installed (Docker's embedded DNS
-# proxy ignores systemd-resolved's loopback stub and needs explicit
-# resolvers), AND appended to the DNS= line in dot.conf as DNSOverTLS
-# failover servers (systemd-resolved only switches to these on an actual
-# error from dns_server_ip, e.g. timeout -- not load-balanced/leaked to on
-# every query). Since DNSOverTLS=yes applies to the whole DNS= list, each
-# fallback IP needs its own SNI hostname (dns_fallback_N) matching its DoT
-# certificate. Global only -- NOT overridable per machine.
-dns_fallback_ip_1 = "1.1.1.1"
-dns_fallback_1    = "cloudflare-dns.com"
-dns_fallback_ip_2 = "9.9.9.9"
-dns_fallback_2    = "dns.quad9.net"
-
-# Per-machine overrides, keyed by hostname.
-# Enabling DoT on a machine REQUIRES a client ID (24 random lowercase
-# letters/digits [a-z0-9]) registered/whitelisted in the AdGuard dashboard
-# above. The client ID is a secret and is NOT stored here: the onchange script
-# reads it from the vaultlet secret `local/dot-client-id` (`vlt` must be in
-# PATH). If the secret doesn't exist yet, the script suggests a fresh ID,
-# prints the dashboard link and prompts for it, storing it via `vlt put`.
-#
-# interface_match (optional) overrides the wired-interface glob matched by
-# the NetworkManager conf.d drop-in that stops DHCP from overriding the DoT
-# config -- defaults to "enp*" if unset. WiFi devices (type:wifi) are
-# always matched too, regardless of this setting.
-#
-# [machines.hitchhiker.dot]
-# enabled         = true
-# interface_match = "enp*"
-#
-[machines.deep-thought.dot]
-# enabled   = true
-
-[machines.hitchhiker.dot]
-# enabled   = true
-
-[machines.silverhand.dot]
-# enabled   = true
-
-# [machines.pc46379.dot]
-# enabled   = true
-
-
-# =============================================================================
 # jellyfin-mpv-shim (Jellyfin client + cast target, mpv in its own window so
 # HDR passthrough works) — opt-in per machine.
 # =============================================================================
@@ -375,6 +289,11 @@ enabled = false
 [machines.deep-thought.jellyfin_mpv_shim]
 enabled = true
 
+[machines.hitchhiker.jellyfin_mpv_shim]
+enabled = true
+
+[machines.silverhand.jellyfin_mpv_shim]
+enabled = true
 
 # =============================================================================
 # NFS mounts (Synology NAS shares via NFSv4.1) — opt-in per machine.

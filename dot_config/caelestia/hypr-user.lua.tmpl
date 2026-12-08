@@ -93,7 +93,7 @@ hl.bind("SUPER + asciicircum", hl.dsp.exec_cmd([[hyprctl eval 'hl.monitor({outpu
 -- margin as caelestia) and steps to the next size; SHIFT steps backwards.
 -- The current step is derived from the window height (no stored state), so
 -- it survives reloads and manual resizes. A window that isn't floating +
--- pinned yet always starts at the smallest step. SUPER + p unpins.
+-- pinned yet always starts at the smallest step. SUPER + CTRL + p unpins.
 -- Steps: .caelestia.pip_steps in .chezmoidata.toml (per-machine override).
 {{- $pipSteps := .caelestia.pip_steps }}
 {{- if hasKey .machines .chezmoi.hostname }}
@@ -215,6 +215,20 @@ hl.bind("CTRL + SHIFT + 2", hl.dsp.exec_cmd("caelestia screenshot"))
 --   caelestia's existing (safer, confirmable) session-menu behaviour
 --   instead of wiring a direct hard-exit -- niri's own separate session
 --   menu key (Mod+Shift+Q) is reproduced via kbSession in hypr-vars.lua.
+
+-- vaultlet desktop helper. No --vlt: it finds the vlt CLI itself
+-- (/usr/local/bin/vlt via PATH). SUPER + p toggles it -- caelestia's pin
+-- moved to SUPER + CTRL + p (kbPinWindow in hypr-vars.lua).
+hl.on("hyprland.start", function()
+    hl.exec_cmd("/usr/local/bin/vaultlet-desktop run")
+end)
+hl.bind("SUPER + p", hl.dsp.exec_cmd("/usr/local/bin/vaultlet-desktop toggle"))
+hl.window_rule({
+    name   = "vaultlet-helpers",
+    match  = { class = "^vaultlet-(askpass|reveal|edit|confirm)$" },
+    float  = true,
+    center = true,
+})
 
 -- monique's saved monitor layout (~/.config/hypr/monitors.lua, written by
 -- the GUI on Apply/Save). Loaded only if it exists, so machines where
