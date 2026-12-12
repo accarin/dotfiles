@@ -8,11 +8,13 @@
   Idle/lock/timer behaviour (general.idle in the upstream config, see
   plugin/src/Caelestia/Config/generalconfig.hpp and modules/IdleMonitors.qml
   in caelestia-dots/shell): default is 3 timeouts (180s lock, 300s dpms off,
-  600s suspendThenHibernate) + lockBeforeSleep=true. workstation machines run
-  long AI-agent jobs and must never hibernate/suspend or auto-lock on their
-  own -- only the screen should blank after being idle, the user decides
-  when the system actually sleeps/shuts down. All other machine types keep
-  caelestia's defaults for idle/lock behaviour.
+  600s suspendThenHibernate) + lockBeforeSleep=true. The timeouts come from
+  .chezmoidata.toml [idle] (per machine_type, AC vs. battery) via
+  .chezmoitemplates/idle-entries.tmpl; machine types without an [idle] entry
+  keep caelestia's defaults. Battery-only steps use inhibitWhenCharging,
+  which disables a step while on AC (UPower.onBattery == false).
+  workstation machines run long AI-agent jobs and are never put to sleep by
+  the shell, so lockBeforeSleep=false there: a manual suspend doesn't lock.
 
   appearance.transparency.enabled (plugin/src/Caelestia/Config/
   appearanceconfig.hpp, default false) turns on translucent shell surfaces
@@ -52,16 +54,31 @@
       ]
     }
   }
-  {{- if eq .machine_type "workstation" }},
+  {{- $idle := includeTemplate "idle-entries.tmpl" . | fromJson }}
+  {{- if $idle.configured }},
   "general": {
     "idle": {
+      {{- if eq .machine_type "workstation" }}
       "lockBeforeSleep": false,
+      {{- end }}
       "timeouts": [
+        {{- range $i, $e := $idle.entries }}
+        {{- if $i }},{{ end }}
         {
-          "timeout": 300,
+          "timeout": {{ $e.timeout | int }},
+          {{- if eq $e.action "screen_off" }}
           "idleAction": "dpms off",
           "returnAction": "dpms on"
+          {{- else if eq $e.action "lock" }}
+          "idleAction": "lock"
+          {{- else if eq $e.action "suspend_then_hibernate" }}
+          "idleAction": ["suspendThenHibernate"]
+          {{- end }}
+          {{- if $e.battery_only }},
+          "inhibitWhenCharging": true
+          {{- end }}
         }
+        {{- end }}
       ]
     }
   }

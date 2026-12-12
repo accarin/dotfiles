@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# on-battery — exit 0 if this machine runs on battery right now, 1 otherwise.
+# Managed by chezmoi. noctalia's idle behaviors can't tell AC from battery,
+# so its battery-only steps (~/.config/noctalia/config.toml) run
+# `on-battery && <action>`. caelestia does the same natively (UPower).
+#
+#   any external supply (Mains/USB/…) online -> AC        -> exit 1
+#   else a system battery present            -> battery   -> exit 0
+#   no system battery (desktop)              -> AC        -> exit 1
+# Batteries of peripherals (mouse, headset: scope=Device) are ignored.
+
+set -u
+
+root="${POWER_SUPPLY_ROOT:-/sys/class/power_supply}"
+battery=0
+
+for dev in "$root"/*; do
+    [ -r "$dev/type" ] || continue
+    type=$(<"$dev/type")
+    scope=""
+    [ -r "$dev/scope" ] && scope=$(<"$dev/scope")
+    [ "$scope" = "Device" ] && continue
+    if [ "$type" = "Battery" ]; then
+        battery=1
+    elif [ -r "$dev/online" ] && [ "$(<"$dev/online")" = "1" ]; then
+        exit 1
+    fi
+done
+
+[ "$battery" = 1 ]

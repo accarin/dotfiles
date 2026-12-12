@@ -1,0 +1,49 @@
+{{- /*
+  ~/.config/noctalia/config.toml — chezmoi-managed (noctalia v5, niri shell).
+  noctalia merges every *.toml in ~/.config/noctalia/ over its defaults;
+  settings changed in its own Settings UI land in
+  ~/.local/state/noctalia/settings.toml and override this file -- don't set
+  idle values there, or these silently stop applying. (The old
+  ~/.config/noctalia/settings.json is noctalia v4's and is removed via
+  .chezmoiremove.)
+
+  [idle.behavior.*]: from .chezmoidata.toml [idle] (per machine_type, AC vs.
+  battery) via .chezmoitemplates/idle-entries.tmpl -- same steps as
+  caelestia's shell.json. Without an [idle] entry for this machine type
+  noctalia keeps its stock idle behaviour (lock/screen-off seeded, both
+  disabled). noctalia has no AC/battery condition, so battery-only steps are
+  commands guarded by ~/.local/bin/on-battery (run via /bin/sh -lc).
+  suspend_then_hibernate locks first and falls back to plain suspend where
+  hibernation isn't set up (mirrors caelestia's suspendThenHibernate).
+*/ -}}
+{{- $idle := includeTemplate "idle-entries.tmpl" . | fromJson -}}
+{{- $onBattery := printf "%s/.local/bin/on-battery" .chezmoi.homeDir -}}
+{{- $sleep := "noctalia msg session lock; sleep 1; systemctl suspend-then-hibernate || systemctl suspend" -}}
+# Managed by chezmoi (dot_config/noctalia/config.toml.tmpl) -- edit there.
+{{- if $idle.configured }}
+{{-   range $e := $idle.entries }}
+{{-     $name := $e.action | replace "_" "-" }}
+{{-     if $e.battery_only }}{{ $name = printf "%s-battery" $name }}{{ end }}
+
+[idle.behavior.{{ $name }}]
+timeout = {{ $e.timeout | int }}
+{{-     if $e.battery_only }}
+action  = "command"
+{{-       if eq $e.action "screen_off" }}
+command        = {{ printf "%s && noctalia msg dpms-off" $onBattery | quote }}
+resume_command = "noctalia msg dpms-on"
+{{-       else if eq $e.action "lock" }}
+command = {{ printf "%s && noctalia msg session lock" $onBattery | quote }}
+{{-       else if eq $e.action "suspend_then_hibernate" }}
+command = {{ printf "%s && { %s; }" $onBattery $sleep | quote }}
+{{-       end }}
+{{-     else if eq $e.action "screen_off" }}
+action  = "screen_off"
+{{-     else if eq $e.action "lock" }}
+action  = "lock"
+{{-     else if eq $e.action "suspend_then_hibernate" }}
+action  = "command"
+command = {{ $sleep | quote }}
+{{-     end }}
+{{-   end }}
+{{- end }}

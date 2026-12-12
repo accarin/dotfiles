@@ -2,3 +2,5 @@
 .config/Code/argv.json
 # kitty retired (ghostty = main terminal, alacritty = alternative)
 .config/kitty
+# noctalia v4 (Quickshell) settings; v5 reads only *.toml (config.toml)
+.config/noctalia/settings.json

@@ -426,3 +426,34 @@ enabled = true
 output = "eDP-1"
 scale  = 1.5
 
+# =============================================================================
+# idle — display off / lock / suspend-then-hibernate after inactivity.
+# =============================================================================
+# Rendered by .chezmoitemplates/idle-entries.tmpl into caelestia's
+# general.idle (shell.json.tmpl, Hyprland) and noctalia's [idle.behavior.*]
+# (~/.config/noctalia/config.toml, niri). Seconds; 0 = never.
+#   ac      = plugged in (and machines without a battery)
+#   battery = on battery; keys not set fall back to ac
+# Keyed by machine_type; types not listed here (gaming) keep each shell's
+# stock idle behaviour. A battery value must be <= its ac value (or ac = 0):
+# caelestia can only switch an idle step OFF while charging, not on.
+# suspend_then_hibernate: suspends, hibernates on low battery (systemd
+# defaults); falls back to plain suspend where hibernation isn't set up.
+[idle.workstation.ac]
+screen_off             = 300
+lock                   = 900
+suspend_then_hibernate = 0
+
+[idle.notebook.ac]
+screen_off             = 300
+lock                   = 900
+suspend_then_hibernate = 0
+
+[idle.notebook.battery]
+screen_off             = 300
+lock                   = 300
+suspend_then_hibernate = 900
+
+# Per-machine override (keys merged over the machine_type defaults):
+# [machines.<host>.idle.ac]      / [machines.<host>.idle.battery]
+# lock = 600

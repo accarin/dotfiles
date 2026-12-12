@@ -1,0 +1,36 @@
+{{- /*
+  Resolves the idle settings for this machine (.chezmoidata.toml [idle],
+  keyed by machine_type, merged with [machines.<host>.idle]) into a list of
+  idle steps, shared by caelestia's shell.json and noctalia's config.toml.
+  Renders JSON:
+    {"configured": bool, "entries": [{"action", "timeout", "battery_only"}]}
+  Use: {{ $idle := includeTemplate "idle-entries.tmpl" . | fromJson }}
+  Per action (ac = a, battery = b, seconds, 0 = never):
+    a == b            -> one step that always applies (none if 0)
+    b > 0, b < a or
+    a == 0            -> a battery-only step at b, plus an always step at a
+                         (if a > 0); on battery the earlier one fires first
+    otherwise         -> error: caelestia can't enable a step only on AC
+*/ -}}
+{{- $type := dict }}
+{{- if hasKey .idle .machine_type }}{{ $type = index .idle .machine_type }}{{ end }}
+{{- $host := dict }}
+{{- if hasKey .machines .chezmoi.hostname }}
+{{-   $host = index (index .machines .chezmoi.hostname) "idle" | default dict }}
+{{- end }}
+{{- $ac  := merge (dict) (index $host "ac" | default dict) (index $type "ac" | default dict) }}
+{{- $bat := merge (dict) (index $host "battery" | default dict) (index $type "battery" | default dict) $ac }}
+{{- $entries := list }}
+{{- range $action := list "screen_off" "lock" "suspend_then_hibernate" }}
+{{-   $a := index $ac $action | default 0 | int }}
+{{-   $b := index $bat $action | default 0 | int }}
+{{-   if eq $a $b }}
+{{-     if gt $a 0 }}{{ $entries = append $entries (dict "action" $action "timeout" $a "battery_only" false) }}{{ end }}
+{{-   else if and (gt $b 0) (or (eq $a 0) (lt $b $a)) }}
+{{-     $entries = append $entries (dict "action" $action "timeout" $b "battery_only" true) }}
+{{-     if gt $a 0 }}{{ $entries = append $entries (dict "action" $action "timeout" $a "battery_only" false) }}{{ end }}
+{{-   else }}
+{{-     fail (printf "idle.%s: battery (%d) must be <= ac (%d), or ac = 0 -- an idle step can't be enabled only on AC" $action $b $a) }}
+{{-   end }}
+{{- end }}
+{{- dict "configured" (gt (len $ac) 0) "entries" $entries | toJson }}
