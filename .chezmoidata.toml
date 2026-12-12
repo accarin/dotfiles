@@ -280,7 +280,10 @@ identity_file = "~/.key/ssh.oebb.ghe.u2f-t2-mini2.key"
 # HDR passthrough works) — opt-in per machine.
 # =============================================================================
 # Installs jellyfin-mpv-shim + python-pystray (tray / close-to-tray) and
-# deploys ~/.config/jellyfin-mpv-shim/mpv.conf. conf.json is NOT managed: the
+# deploys ~/.config/jellyfin-mpv-shim/mpv.conf plus scripts/autocrop.lua (a
+# symlink to mpv's bundled script: crops black bars encoded into the video,
+# e.g. 2.39:1 films in a 16:9 frame, so they fill the ultrawide; Shift+C
+# toggles). conf.json is NOT managed: the
 # shim rewrites it itself (login, remembered choices) -- set "Go fullscreen
 # when playback starts" in the shim's Settings → Window.
 [jellyfin_mpv_shim]

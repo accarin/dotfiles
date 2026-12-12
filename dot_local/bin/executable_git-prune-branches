@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# git-prune-branches — delete git branches matching a pattern, locally
+# (incl. their worktrees) and/or on a remote. Plain git, no gh.
+# Managed by chezmoi: dot_local/bin/executable_git-prune-branches
+set -euo pipefail
+
+prog="git-prune-branches"
+
+usage() {
+  cat <<EOF
+Usage: $prog [--local|--remote|--both] [--dry-run] [--force]
+       [--remote-name NAME] <pattern>...
+
+Delete branches whose name matches <pattern> (e.g. 'wt/*', 'format/*').
+Also callable as: git prune-branches ...
+
+Patterns are shell-style globs matched against the whole branch name;
+'*' also matches '/', so 'wt/*' covers wt/a and wt/a/b. A pattern
+ending in '/' is a prefix: 'wt/' == 'wt/*'. Quote globs in fish
+(git-prune-branches 'wt/*'), or use the prefix form (wt/).
+
+Scope (default: --local):
+  --local         delete local branches; a linked worktree that has the
+                  branch checked out is removed first
+  --remote        delete the branches on the remote (git push --delete)
+  --both          --local, then --remote
+
+Options:
+  --remote-name NAME  remote to use for --remote (default: origin)
+  --dry-run       show the plan, change nothing
+  --force         no confirmation prompt, and force where needed:
+                  remove dirty/locked worktrees, delete unmerged branches
+  -h, --help      show this help
+
+Never deleted: main, master, the remote's default branch, the branch
+checked out in the main worktree and in the current worktree.
+
+Exit status: 0 done (or nothing matched), 1 something was skipped or
+failed, 2 usage error.
+EOF
+}
+
+die() { printf '%s: %s\n' "$prog" "$*" >&2; exit 2; }
+warn() { printf '%s: %s\n' "$prog" "$*" >&2; }
+
+do_local=0 do_remote=0 dry_run=0 force=0 remote="origin"
+patterns=()
+
+while (($#)); do
+  case "$1" in
+    --local) do_local=1 ;;
+    --remote) do_remote=1 ;;
+    --both) do_local=1; do_remote=1 ;;
+    --dry-run) dry_run=1 ;;
+    --force) force=1 ;;
+    --remote-name) (($# >= 2)) || die "--remote-name needs a value"; remote="$2"; shift ;;
+    --remote-name=*) remote="${1#*=}" ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; patterns+=("$@"); break ;;
+    -*) die "unknown option: $1 (see --help)" ;;
+    *) patterns+=("$1") ;;
+  esac
+  shift
+done
+
+((${#patterns[@]})) || { usage >&2; exit 2; }
+((do_local || do_remote)) || do_local=1
+[[ -n "$remote" ]] || die "--remote-name must not be empty"
+
+# 'wt/' -> 'wt/*'; reject patterns that would match everything.
+for i in "${!patterns[@]}"; do
+  p="${patterns[$i]}"
+  [[ "$p" == */ ]] && p="$p*"
+  [[ -n "${p//[*\/]/}" ]] || die "pattern '${patterns[$i]}' would match every branch"
+  patterns[i]="$p"
+done
+
+git rev-parse --git-dir >/dev/null 2>&1 || die "not inside a git repository"
+
+matches() { # name -> 0 if any pattern matches
+  local p
+  for p in "${patterns[@]}"; do
+    # shellcheck disable=SC2053  # glob match is intended
+    [[ "$1" == $p ]] && return 0
+  done
+  return 1
+}
+
+declare -A protected=([main]=1 [master]=1)
+# String test, not ((...)): branch names in arithmetic subscripts get evaluated.
+is_locked() { [[ "${wt_locked[$1]:-0}" == 1 ]]; }
+rc=0
+
+# --- local plan --------------------------------------------------------------
+local_branches=()
+declare -A wt_path=() wt_locked=()
+if ((do_local)); then
+  ((dry_run)) || git worktree prune
+  cur_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  first=1 path="" branch="" locked=0
+  flush_wt() {
+    if [[ -n "$path" ]]; then
+      if ((first)) || [[ "$path" == "$cur_top" ]]; then
+        [[ -n "$branch" ]] && protected[$branch]=1
+      elif [[ -n "$branch" ]]; then
+        wt_path[$branch]="$path"; wt_locked[$branch]=$locked
+      fi
+      first=0
+    fi
+    path="" branch="" locked=0
+  }
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree "*) flush_wt; path="${line#worktree }" ;;
+      "branch refs/heads/"*) branch="${line#branch refs/heads/}" ;;
+      locked|"locked "*) locked=1 ;;
+    esac
+  done < <(git worktree list --porcelain)
+  flush_wt
+  def="$(git symbolic-ref --quiet --short "refs/remotes/$remote/HEAD" 2>/dev/null || true)"
+  [[ -n "$def" ]] && protected[${def#"$remote"/}]=1
+
+  while IFS= read -r ref; do
+    b="${ref#refs/heads/}"
+    matches "$b" || continue
+    if [[ -n "${protected[$b]:-}" ]]; then
+      warn "local: skipping protected branch '$b'"; continue
+    fi
+    local_branches+=("$b")
+  done < <(git for-each-ref --format='%(refname)' refs/heads/)
+fi
+
+# --- remote plan -------------------------------------------------------------
+remote_branches=()
+if ((do_remote)); then
+  git remote get-url "$remote" >/dev/null 2>&1 || die "no such remote: $remote"
+  heads="$(git ls-remote --heads "$remote")" || { warn "remote: cannot list branches on '$remote'"; exit 1; }
+  sym="$(git ls-remote --symref "$remote" HEAD 2>/dev/null || true)"
+  if [[ "$sym" =~ ref:\ refs/heads/([^[:space:]]+)[[:space:]]+HEAD ]]; then
+    protected[${BASH_REMATCH[1]}]=1
+  fi
+  while read -r _sha ref; do
+    [[ -n "${ref:-}" ]] || continue
+    b="${ref#refs/heads/}"
+    matches "$b" || continue
+    if [[ -n "${protected[$b]:-}" ]]; then
+      warn "remote: skipping protected branch '$b'"; continue
+    fi
+    remote_branches+=("$b")
+  done <<<"$heads"
+fi
+
+# --- show plan -----------------------------------------------------------------
+if ((${#local_branches[@]} == 0 && ${#remote_branches[@]} == 0)); then
+  echo "Nothing matches: ${patterns[*]}"
+  exit 0
+fi
+
+echo "Plan:"
+for b in "${local_branches[@]}"; do
+  if [[ -n "${wt_path[$b]:-}" ]]; then
+    echo "  local   $b  (+ worktree ${wt_path[$b]}$(is_locked "$b" && echo ', locked'))"
+  else
+    echo "  local   $b"
+  fi
+done
+for b in "${remote_branches[@]}"; do echo "  remote  $remote/$b"; done
+
+if ((dry_run)); then
+  echo "Dry run: nothing changed."
+  exit 0
+fi
+
+if ((!force)); then
+  [[ -t 0 ]] || die "not a terminal: use --force to run without confirmation"
+  read -r -p "Delete these? [y/N] " ans
+  [[ "$ans" == [yY] || "$ans" == [yY][eE][sS] ]] || { echo "Aborted."; exit 1; }
+fi
+
+# --- execute local -------------------------------------------------------------
+for b in "${local_branches[@]}"; do
+  # Same rule as 'git branch -d' (merged into its upstream, else into HEAD),
+  # checked up front so an unmerged branch doesn't lose its worktree.
+  if ((!force)); then
+    base="$(git rev-parse --verify --quiet "refs/heads/$b@{upstream}" || git rev-parse HEAD)"
+    if ! git merge-base --is-ancestor "refs/heads/$b" "$base"; then
+      warn "local: '$b' is not fully merged, kept with its worktree (use --force)"; rc=1; continue
+    fi
+  fi
+  p="${wt_path[$b]:-}"
+  if [[ -n "$p" ]]; then
+    args=()
+    if ((force)); then
+      args=(--force)
+      is_locked "$b" && args+=(--force)   # locked worktrees need it twice
+    elif is_locked "$b"; then
+      warn "local: worktree $p is locked, skipping '$b' (use --force)"; rc=1; continue
+    fi
+    if ! git worktree remove "${args[@]}" "$p"; then
+      warn "local: could not remove worktree $p, skipping '$b'$( ((force)) || echo ' (use --force)')"
+      rc=1; continue
+    fi
+    echo "removed worktree $p"
+  fi
+  if ((force)); then
+    git branch -D -- "$b" || rc=1
+  elif ! git branch -d -- "$b"; then
+    warn "local: '$b' is not fully merged, kept (use --force)"; rc=1
+  fi
+done
+((${#local_branches[@]})) && git worktree prune
+
+# --- execute remote ------------------------------------------------------------
+if ((${#remote_branches[@]})); then
+  refs=()
+  for b in "${remote_branches[@]}"; do refs+=("refs/heads/$b"); done
+  git push "$remote" --delete "${refs[@]}" || rc=1
+fi
+
+exit "$rc"
